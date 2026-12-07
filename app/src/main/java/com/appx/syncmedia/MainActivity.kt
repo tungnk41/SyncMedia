@@ -18,6 +18,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.documentfile.provider.DocumentFile
 import androidx.core.content.ContextCompat
@@ -122,7 +123,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         syncButton.setOnClickListener {
-            syncFiles()
+            startSync(flush = false)
+        }
+
+        val flushSyncButton: Button = findViewById(R.id.flushSyncButton)
+        flushSyncButton.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Flush sync?")
+                .setMessage("Delete everything in the destination folder, then copy all files from the source folder?")
+                .setPositiveButton("Flush") { _, _ -> startSync(flush = true) }
+                .setNegativeButton("Cancel", null)
+                .show()
         }
     }
 
@@ -163,7 +174,11 @@ class MainActivity : AppCompatActivity() {
         folderPickerLauncher.launch(initialUri)
     }
 
-    private fun syncFiles() {
+    private fun startSync(flush: Boolean) {
+        if (SyncForegroundService.isServiceRunning) {
+            Toast.makeText(this, "Sync already running", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (sourceDirUri != null && destDirUri != null) {
             val sourceDir = DocumentFile.fromTreeUri(this, sourceDirUri!!)
             val destDir = DocumentFile.fromTreeUri(this, destDirUri!!)
@@ -172,7 +187,8 @@ class MainActivity : AppCompatActivity() {
                 val serviceIntent = SyncForegroundService.createStartIntent(
                     this,
                     sourceDirUri!!,
-                    destDirUri!!
+                    destDirUri!!,
+                    flush
                 )
                 ContextCompat.startForegroundService(this, serviceIntent)
                 syncProgressContainer.visibility = View.VISIBLE

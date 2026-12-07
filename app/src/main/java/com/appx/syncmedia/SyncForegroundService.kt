@@ -31,6 +31,7 @@ class SyncForegroundService : Service(), FileSyncer.SyncProgressListener {
 
     private var sourceName: String = "source"
     private var destName: String = "destination"
+    private var isFlush: Boolean = false
 
     @RequiresPermission(Manifest.permission.POST_NOTIFICATIONS)
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -39,6 +40,7 @@ class SyncForegroundService : Service(), FileSyncer.SyncProgressListener {
 
         val sourceUriString = intent?.getStringExtra(EXTRA_SOURCE_URI)
         val destUriString = intent?.getStringExtra(EXTRA_DEST_URI)
+        isFlush = intent?.getBooleanExtra(EXTRA_FLUSH, false) ?: false
 
         if (sourceUriString.isNullOrEmpty() || destUriString.isNullOrEmpty()) {
             notifyFailure("Invalid source or destination folder")
@@ -65,7 +67,7 @@ class SyncForegroundService : Service(), FileSyncer.SyncProgressListener {
                 sourceName = sourceDir.name ?: "source"
                 destName = destDir.name ?: "destination"
 
-                fileSyncer.sync(this@SyncForegroundService, sourceDir, destDir, this@SyncForegroundService)
+                fileSyncer.sync(this@SyncForegroundService, sourceDir, destDir, this@SyncForegroundService, isFlush)
             } catch (e: Exception) {
                 Log.e(TAG, "Sync failed", e)
                 notifyFailure(e.message ?: "Unknown sync error")
@@ -160,7 +162,7 @@ class SyncForegroundService : Service(), FileSyncer.SyncProgressListener {
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("Sync in progress")
+            .setContentTitle(if (isFlush) "Flush sync in progress" else "Sync in progress")
             .setContentText(contentText)
             .setProgress(100, progress.coerceIn(0, 100), false)
             .setOngoing(true)
@@ -226,11 +228,13 @@ class SyncForegroundService : Service(), FileSyncer.SyncProgressListener {
 
         private const val EXTRA_SOURCE_URI = "extra_source_uri"
         private const val EXTRA_DEST_URI = "extra_dest_uri"
+        private const val EXTRA_FLUSH = "extra_flush"
 
-        fun createStartIntent(context: Context, sourceUri: Uri, destUri: Uri): Intent {
+        fun createStartIntent(context: Context, sourceUri: Uri, destUri: Uri, flush: Boolean = false): Intent {
             return Intent(context, SyncForegroundService::class.java).apply {
                 putExtra(EXTRA_SOURCE_URI, sourceUri.toString())
                 putExtra(EXTRA_DEST_URI, destUri.toString())
+                putExtra(EXTRA_FLUSH, flush)
             }
         }
 

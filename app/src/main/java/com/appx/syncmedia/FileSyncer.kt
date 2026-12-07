@@ -1,9 +1,12 @@
 package com.appx.syncmedia
 
 import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import java.io.IOException
+import kotlin.math.abs
 
 class FileSyncer {
 
@@ -18,8 +21,34 @@ class FileSyncer {
     )
 
     @Throws(IOException::class)
-    fun sync(context: Context, sourceDir: DocumentFile, destDir: DocumentFile, listener: SyncProgressListener) {
-        Log.d(TAG, "Starting sync from ${sourceDir.uri} to ${destDir.uri}")
+    fun sync(
+        context: Context,
+        sourceDir: DocumentFile,
+        destDir: DocumentFile,
+        listener: SyncProgressListener,
+        flush: Boolean = false
+    ) {
+        Log.d(TAG, "Starting sync (flush=$flush) from ${sourceDir.uri} to ${destDir.uri}")
+
+        val sourceTree = treeId(sourceDir.uri)
+        val destTree = treeId(destDir.uri)
+        if (sourceTree != null && destTree != null &&
+            (sourceTree == destTree ||
+                destTree.startsWith("$sourceTree/") ||
+                sourceTree.startsWith("$destTree/"))
+        ) {
+            throw IOException("Source and destination folders overlap")
+        }
+        if (sourceDir.listFiles().none { !isHidden(it) }) {
+            throw IOException("Source folder is empty; refusing to wipe destination")
+        }
+
+        if (flush) {
+            Log.i(TAG, "Flushing destination directory")
+            for (child in destDir.listFiles()) {
+                deleteRecursively(child)
+            }
+        }
 
         val totalFiles = countFiles(sourceDir, destDir)
         val syncContext = SyncContext(totalFiles)
@@ -38,7 +67,23 @@ class FileSyncer {
                 deleteRecursively(child)
             }
         }
-        file.delete()
+        if (!file.delete()) {
+            Log.w(TAG, "Failed to delete ${file.uri}")
+        }
+    }
+
+    private fun treeId(uri: Uri): String? =
+        if (DocumentsContract.isTreeUri(uri)) DocumentsContract.getTreeDocumentId(uri) else null
+
+    private fun needsCopy(source: DocumentFile, dest: DocumentFile?): Boolean {
+        if (dest == null || dest.isDirectory) return true
+        return differs(source.length(), source.lastModified(), dest.length(), dest.lastModified())
+    }
+
+    internal fun differs(srcLen: Long, srcMod: Long, dstLen: Long, dstMod: Long): Boolean {
+        if (srcLen != dstLen) return true
+        // Providers may round mtime (FAT stores 2s steps); 0 means unknown, so fall back to size only.
+        return srcMod > 0 && dstMod > 0 && abs(srcMod - dstMod) > MTIME_TOLERANCE_MS
     }
 
     private fun countFiles(sourceDir: DocumentFile, destDir: DocumentFile? = null): Int {
@@ -55,8 +100,7 @@ class FileSyncer {
                     val existingDestDir = destFilesByName[fileName]?.takeIf { it.isDirectory }
                     count += countFiles(file, existingDestDir)
                 } else {
-                    val existingFile = destFilesByName[fileName]
-                    if (existingFile == null || existingFile.isDirectory) {
+                    if (needsCopy(file, destFilesByName[fileName])) {
                         count++
                     }
                 }
@@ -135,11 +179,10 @@ class FileSyncer {
                 }
 
                 if (targetFile != null) {
-                    val alreadyExists = existingDestEntry != null && !existingDestEntry.isDirectory
-                    if (alreadyExists) {
-                        Log.i(TAG, "Skipped (already exists): $fileName")
-                    } else {
+                    if (needsCopy(sourceFile, existingDestEntry)) {
                         copyFile(context, sourceFile, targetFile, listener, syncContext)
+                    } else {
+                        Log.d(TAG, "Up to date: $fileName")
                     }
                 } else {
                     Log.e(TAG, "Failed to create or access file: $fileName")
@@ -157,23 +200,26 @@ class FileSyncer {
         syncContext: SyncContext
     ) {
         val fileName = source.name ?: "unknown"
-        try {
-            context.contentResolver.openInputStream(source.uri)?.use { inputStream ->
-                context.contentResolver.openOutputStream(destination.uri)?.use { outputStream ->
+        // Open the input first so an unreadable source never destroys the existing destination copy.
+        context.contentResolver.openInputStream(source.uri)?.use { inputStream ->
+            try {
+                context.contentResolver.openOutputStream(destination.uri, "wt")?.use { outputStream ->
                     inputStream.copyTo(outputStream)
-                    syncContext.copiedFiles++
-                    Log.i(TAG, "[${syncContext.copiedFiles}/${syncContext.totalFiles}] Synced: $fileName")
-                    val progress = if (syncContext.totalFiles > 0) {
-                        (syncContext.copiedFiles * 100 / syncContext.totalFiles)
-                    } else {
-                        100
-                    }
-                    listener.onProgressUpdate(progress, syncContext.copiedFiles, syncContext.totalFiles)
-                } ?: Log.e(TAG, "Could not open output stream for $fileName")
-            } ?: Log.e(TAG, "Could not open input stream for $fileName")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to copy file $fileName", e)
-        }
+                } ?: throw IOException("Cannot open output stream")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to copy $fileName, deleting partial file", e)
+                destination.delete()
+                return
+            }
+            syncContext.copiedFiles++
+            Log.i(TAG, "[${syncContext.copiedFiles}/${syncContext.totalFiles}] Synced: $fileName")
+            val progress = if (syncContext.totalFiles > 0) {
+                (syncContext.copiedFiles * 100 / syncContext.totalFiles)
+            } else {
+                100
+            }
+            listener.onProgressUpdate(progress, syncContext.copiedFiles, syncContext.totalFiles)
+        } ?: Log.e(TAG, "Could not open input stream for $fileName")
     }
 
     private fun isHidden(file: DocumentFile): Boolean {
@@ -182,5 +228,6 @@ class FileSyncer {
 
     companion object {
         private const val TAG = "FileSyncer"
+        private const val MTIME_TOLERANCE_MS = 2000L
     }
 }

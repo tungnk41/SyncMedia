@@ -43,6 +43,14 @@
         android:layout_marginTop="32dp"
         android:text="Sync Files" />
 
+    <Button
+        android:id="@+id/flushSyncButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal"
+        android:layout_marginTop="8dp"
+        android:text="Flush Sync" />
+
     <LinearLayout
         android:id="@+id/syncProgressContainer"
         android:layout_width="match_parent"
